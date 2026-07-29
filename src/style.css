@@ -25,13 +25,25 @@ html, body {
 }
 
 #duck {
-  font-size: 96px;
-  line-height: 1;
+  line-height: 0;
+  /* Nudge down so the speech bubble clears the duck's head. The window is
+     only 220px tall, so the bubble and the art have to be budgeted. */
+  margin-top: 24px;
   transition: transform 0.15s ease;
+  /* drop-shadow (not box-shadow) follows the PNG's alpha, so the shadow
+     traces the duck's outline rather than a square. */
   filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.25));
 }
 
-.duck-placeholder {
+.duck-art {
+  display: block;
+  /* Source art is 64x64. Scaling by an exact integer factor with
+     pixelated rendering keeps the pixel grid crisp - any non-integer
+     size resamples and the art goes soft. */
+  width: 128px;
+  height: 128px;
+  image-rendering: pixelated;
+  /* Clicks fall through to #duck, which owns the denied-state retry. */
   pointer-events: none;
 }
 
@@ -62,12 +74,21 @@ html, body {
   opacity: 0.85;
 }
 
+/* Anchor the tear to the duck itself, so it tracks the art rather than
+   drifting with the emoji's old line-box metrics. */
+#duck[data-state="denied"] {
+  position: relative;
+}
+
+/* The duck's right eye sits at (90, 29) in the rendered 128px art, so the
+   tear hangs just below it. Re-derive these if the art is replaced. */
 #duck[data-state="denied"]::after {
   content: "💧";
   position: absolute;
-  font-size: 28px;
-  margin-left: 40px;
-  margin-top: 10px;
+  font-size: 20px;
+  top: 38px;
+  left: 80px;
+  line-height: 1;
 }
 
 #duck[data-state="hi"] {
@@ -109,7 +130,10 @@ html, body {
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
-  max-width: 200px;
+  /* Fixed width, not max-width: an absolutely positioned box shrinks to
+     fit, which wrapped the hint onto three lines and pushed it into the
+     duck. A set width keeps it to two. */
+  width: 190px;
   background: white;
   color: #222;
   padding: 8px 12px;

@@ -20,9 +20,11 @@ real hardware is the WebView2 microphone permission prompt — see below.
   right-clicking the tray icon
 
 ## Not implemented yet (intentionally, per PRD)
-- Real art/animation frames (currently a 🦆 emoji + CSS transforms as a
-  placeholder — swap `#duck` contents and `data-state` CSS in
-  `src/style.css` once assets exist)
+- Per-state animation frames. `src/duck.png` is real art now (64x64
+  pixel art), but it is a single static frame — the per-state motion is
+  still CSS transforms on the wrapper. Drop in sprite frames keyed off
+  `data-state` in `src/style.css` when they exist; the state machine
+  does not need to change.
 - Real audio (currently `console.log` placeholders in `src/duck.js` —
   swap in your own quack/hmm/farewell clips via `<audio>` or the Web
   Audio API)
@@ -72,8 +74,9 @@ robo-duck/
 ├── package.json
 ├── src/                    # frontend (webview)
 │   ├── index.html
+│   ├── duck.png            # 64x64 pixel art, scaled 2x (keep it integer)
 │   ├── style.css           # state-driven animation hooks (data-state)
-│   └── duck.js             # state machine, VAD, feed gesture, boot flow
+│   └── duck.js             # state machine, VAD, feed gesture, mic lifecycle
 └── src-tauri/               # Rust backend
     ├── Cargo.toml
     ├── tauri.conf.json      # window + bundle config

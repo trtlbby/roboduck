@@ -1,5 +1,9 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { listen } from "@tauri-apps/api/event";
+// The frontend is plain HTML/CSS/JS with no bundler, so bare module
+// specifiers like "@tauri-apps/api/window" cannot be resolved by the
+// webview. `withGlobalTauri: true` in tauri.conf.json exposes the same
+// API on window.__TAURI__ instead.
+const { getCurrentWindow } = window.__TAURI__.window;
+const { listen } = window.__TAURI__.event;
 
 // ---------------------------------------------------------------------
 // Robo Duck state machine
@@ -25,9 +29,12 @@ const VAD_POLL_MS = 100;
 const HINT_BUBBLE_MS = 4000;
 const FEED_BUBBLE_MS = 2500;
 const FAREWELL_BUBBLE_MS = 2000;
+// Must match the bug-drop animation duration in style.css.
+const BUG_DROP_MS = 700;
 
 const duckEl = document.getElementById("duck");
 const bubbleEl = document.getElementById("bubble");
+const bugEl = document.getElementById("bug");
 const appWindow = getCurrentWindow();
 
 let state = "idle";
@@ -85,23 +92,41 @@ function onSilenceAfterActive() {
   }, HMM_TO_IDLE_MS);
 }
 
+// Loaded once and cloned per playback, so a farewell quack landing on top
+// of a still-playing excited one layers instead of cutting it off.
+const quackClip = new Audio("quack.mp3");
+quackClip.preload = "auto";
+
+function playQuack(volume) {
+  const clip = quackClip.cloneNode();
+  clip.volume = volume;
+  // The autoplay policy rejects playback with no recent user gesture. The
+  // farewell quack fires on a timer, so treat a rejection as "stay quiet"
+  // rather than letting it surface as an unhandled rejection.
+  clip.play().catch(() => {});
+}
+
 function playSoftHmm() {
-  // Placeholder: swap for a real soft "hmm" audio clip (Phase 2 - user
-  // is producing sound assets directly per the PRD).
+  // Placeholder: still needs its own soft "hmm" clip - the quack is the
+  // wrong sound for a duck that is only thinking.
   console.log('[duck] "hmm~"');
 }
 
 function playExcitedQuack() {
-  console.log('[duck] "quack!" (excited)');
+  playQuack(1);
 }
 
 function playFarewellQuack() {
-  console.log('[duck] "quack" (farewell)');
+  // Same clip, softer: the duck is seeing you off, not celebrating.
+  playQuack(0.6);
 }
 
 // --- Voice Activity Detection (volume-threshold only, no STT) ----------
 
 async function startListening() {
+  // Summoning an already-listening duck must not stack a second VAD loop.
+  if (vadInterval) return true;
+
   try {
     mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (err) {
@@ -111,6 +136,11 @@ async function startListening() {
   }
 
   audioCtx = new AudioContext();
+  // The boot sequence runs with no prior user gesture, so the autoplay
+  // policy starts the context suspended - the analyser would read pure
+  // silence and VAD would never fire.
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+
   const source = audioCtx.createMediaStreamSource(mediaStream);
   analyser = audioCtx.createAnalyser();
   analyser.fftSize = 512;
@@ -143,13 +173,21 @@ function stopListening() {
   vadInterval = null;
   mediaStream = null;
   audioCtx = null;
+
+  // Drop any in-flight silence countdown, otherwise a duck hidden while
+  // "active" would wake up mid-transition next time it is summoned.
+  clearSilenceTimer();
+  if (state !== "denied") setState("idle");
 }
 
 async function retryMicPermission() {
   if (state !== "denied") return;
   const granted = await startListening();
   if (granted) {
-    setState("idle");
+    // Play the greeting here too: a user who denied the mic on first
+    // launch never reached the boot-time greeting, so this is their only
+    // chance to see the feed-gesture hint.
+    await playGreetingThenIdle();
   }
 }
 
@@ -162,15 +200,29 @@ document.addEventListener("contextmenu", (e) => {
   }
 });
 
+function dropBug() {
+  bugEl.classList.remove("dropping");
+  // Force a reflow so the animation restarts when the duck is fed again
+  // before the previous drop has finished.
+  void bugEl.offsetWidth;
+  bugEl.classList.add("dropping");
+}
+
 function feed() {
   clearSilenceTimer();
-  setState("excited");
-  playExcitedQuack();
-  showBubble("good bug, thanks! till next bug", FEED_BUBBLE_MS);
+  dropBug();
 
+  // The duck reacts when the bug actually lands, not the instant the
+  // gesture fires - celebrating before catching it looks wrong.
   setTimeout(() => {
-    if (state === "excited") setState("idle");
-  }, FEED_BUBBLE_MS);
+    setState("excited");
+    playExcitedQuack();
+    showBubble("good bug, thanks! till next bug", FEED_BUBBLE_MS);
+
+    setTimeout(() => {
+      if (state === "excited") setState("idle");
+    }, FEED_BUBBLE_MS);
+  }, BUG_DROP_MS);
 
   // Auto-hide 10s after the feed event, with a farewell line, unless the
   // user has re-summoned/interacted in a way that changes state away from
@@ -180,6 +232,9 @@ function feed() {
     showBubble("call me back if u need me", FAREWELL_BUBBLE_MS);
     setTimeout(async () => {
       hideBubble();
+      // Hiding from the frontend bypasses the backend's hide_duck(), so
+      // release the mic here rather than waiting for a "duck-hidden".
+      stopListening();
       await appWindow.hide();
     }, FAREWELL_BUBBLE_MS);
   }, AUTO_HIDE_AFTER_FEED_MS);
@@ -210,13 +265,24 @@ async function playGreetingThenIdle() {
   setState("idle");
 }
 
-// --- Boot sequence --------------------------------------------------------
+// --- Summon / dismiss lifecycle -------------------------------------------
+// The mic is opened when the duck is summoned, not at boot. The window
+// starts hidden, so asking for permission at startup would put any prompt
+// behind an invisible window - and an app holding the mic open from login
+// while showing nothing is the kind of thing people uninstall.
 
-(async function init() {
+let greeted = false;
+
+async function onSummoned() {
   const granted = await startListening();
-  if (granted) {
+  if (!granted) return; // startListening() already set the "denied" state
+
+  // Greeting plays on the first summon of each app run, not every summon.
+  if (!greeted) {
+    greeted = true;
     await playGreetingThenIdle();
   }
-  // If denied, startListening() already set state to "denied" and the
-  // teary-eyed idle visual takes over until the user retries.
-})();
+}
+
+listen("duck-shown", onSummoned);
+listen("duck-hidden", () => stopListening());

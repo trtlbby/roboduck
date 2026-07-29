@@ -13,15 +13,18 @@
     <div id="bubble" class="hidden"></div>
 
     <!--
-      Placeholder duck. No visual assets exist yet (flagged as an open
-      question in the PRD) - swap this div for real sprite/animation
-      frames later. The `data-state` attribute on #duck is what
-      style.css and duck.js hook into, so the state machine logic below
-      does not need to change when real art is dropped in.
+      64x64 pixel-art duck. Still a single static frame - the per-state
+      animations are CSS transforms on the wrapper. The `data-state`
+      attribute on #duck is what style.css and duck.js hook into, so
+      swapping in real per-state sprite frames later does not require
+      touching the state machine.
     -->
     <div id="duck" data-state="idle">
-      <div class="duck-placeholder">🦆</div>
+      <img class="duck-art" src="duck.png" alt="" draggable="false" />
     </div>
+
+    <!-- Falls from above onto the duck's bill when you feed it a bug. -->
+    <img id="bug" src="bug.png" alt="" draggable="false" />
   </div>
 
   <script type="module" src="duck.js"></script>

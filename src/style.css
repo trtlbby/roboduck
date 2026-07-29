@@ -25,13 +25,25 @@ html, body {
 }
 
 #duck {
-  font-size: 96px;
-  line-height: 1;
+  line-height: 0;
+  /* Nudge down so the speech bubble clears the duck's head. The window is
+     only 220px tall, so the bubble and the art have to be budgeted. */
+  margin-top: 24px;
   transition: transform 0.15s ease;
+  /* drop-shadow (not box-shadow) follows the PNG's alpha, so the shadow
+     traces the duck's outline rather than a square. */
   filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.25));
 }
 
-.duck-placeholder {
+.duck-art {
+  display: block;
+  /* Source art is 64x64. Scaling by an exact integer factor with
+     pixelated rendering keeps the pixel grid crisp - any non-integer
+     size resamples and the art goes soft. */
+  width: 128px;
+  height: 128px;
+  image-rendering: pixelated;
+  /* Clicks fall through to #duck, which owns the denied-state retry. */
   pointer-events: none;
 }
 
@@ -62,12 +74,21 @@ html, body {
   opacity: 0.85;
 }
 
+/* Anchor the tear to the duck itself, so it tracks the art rather than
+   drifting with the emoji's old line-box metrics. */
+#duck[data-state="denied"] {
+  position: relative;
+}
+
+/* The duck's right eye sits at (90, 29) in the rendered 128px art, so the
+   tear hangs just below it. Re-derive these if the art is replaced. */
 #duck[data-state="denied"]::after {
   content: "💧";
   position: absolute;
-  font-size: 28px;
-  margin-left: 40px;
-  margin-top: 10px;
+  font-size: 20px;
+  top: 38px;
+  left: 80px;
+  line-height: 1;
 }
 
 #duck[data-state="hi"] {
@@ -104,12 +125,49 @@ html, body {
   100% { transform: rotate(0deg); }
 }
 
+/* --- Feed: the bug drops onto the duck's bill -----------------------
+   The bill sits at (78, 41) inside the 128px duck art, and the duck's
+   own box is centred in the stage with a 24px top margin. That puts the
+   bill at stage-centre + 14px across and stage-centre - 11px down; the
+   offsets below place the 32px bug centred on exactly that point.
+   Re-derive these two numbers if the duck art or its size changes. */
+
+#bug {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  image-rendering: pixelated;
+  left: calc(50% - 2px);
+  top: calc(50% - 27px);
+  opacity: 0;
+  pointer-events: none;
+}
+
+#bug.dropping {
+  animation: bug-drop 700ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
+}
+
+@keyframes bug-drop {
+  /* Starts above the window, accelerates down like it is falling, then
+     blinks out at the bill - the duck has swallowed it. */
+  /* -120px puts the bug just past the top edge, so almost the whole fall
+     happens on screen. Starting further up wastes most of the animation
+     out of view in a window this short. */
+  0% { transform: translateY(-120px) rotate(-25deg); opacity: 0; }
+  8% { opacity: 1; }
+  88% { transform: translateY(0) rotate(0deg); opacity: 1; }
+  100% { transform: translateY(0) rotate(0deg); opacity: 0; }
+}
+
 #bubble {
   position: absolute;
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
-  max-width: 200px;
+  /* Fixed width, not max-width: an absolutely positioned box shrinks to
+     fit, which wrapped the hint onto three lines and pushed it into the
+     duck. A set width keeps it to two. */
+  width: 190px;
   background: white;
   color: #222;
   padding: 8px 12px;

@@ -1,5 +1,9 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { listen } from "@tauri-apps/api/event";
+// The frontend is plain HTML/CSS/JS with no bundler, so bare module
+// specifiers like "@tauri-apps/api/window" cannot be resolved by the
+// webview. `withGlobalTauri: true` in tauri.conf.json exposes the same
+// API on window.__TAURI__ instead.
+const { getCurrentWindow } = window.__TAURI__.window;
+const { listen } = window.__TAURI__.event;
 
 // ---------------------------------------------------------------------
 // Robo Duck state machine
@@ -111,6 +115,11 @@ async function startListening() {
   }
 
   audioCtx = new AudioContext();
+  // The boot sequence runs with no prior user gesture, so the autoplay
+  // policy starts the context suspended - the analyser would read pure
+  // silence and VAD would never fire.
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+
   const source = audioCtx.createMediaStreamSource(mediaStream);
   analyser = audioCtx.createAnalyser();
   analyser.fftSize = 512;
@@ -149,7 +158,10 @@ async function retryMicPermission() {
   if (state !== "denied") return;
   const granted = await startListening();
   if (granted) {
-    setState("idle");
+    // Play the greeting here too: a user who denied the mic on first
+    // launch never reached the boot-time greeting, so this is their only
+    // chance to see the feed-gesture hint.
+    await playGreetingThenIdle();
   }
 }
 

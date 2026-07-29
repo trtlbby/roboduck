@@ -89,18 +89,33 @@ function onSilenceAfterActive() {
   }, HMM_TO_IDLE_MS);
 }
 
+// Loaded once and cloned per playback, so a farewell quack landing on top
+// of a still-playing excited one layers instead of cutting it off.
+const quackClip = new Audio("quack.mp3");
+quackClip.preload = "auto";
+
+function playQuack(volume) {
+  const clip = quackClip.cloneNode();
+  clip.volume = volume;
+  // The autoplay policy rejects playback with no recent user gesture. The
+  // farewell quack fires on a timer, so treat a rejection as "stay quiet"
+  // rather than letting it surface as an unhandled rejection.
+  clip.play().catch(() => {});
+}
+
 function playSoftHmm() {
-  // Placeholder: swap for a real soft "hmm" audio clip (Phase 2 - user
-  // is producing sound assets directly per the PRD).
+  // Placeholder: still needs its own soft "hmm" clip - the quack is the
+  // wrong sound for a duck that is only thinking.
   console.log('[duck] "hmm~"');
 }
 
 function playExcitedQuack() {
-  console.log('[duck] "quack!" (excited)');
+  playQuack(1);
 }
 
 function playFarewellQuack() {
-  console.log('[duck] "quack" (farewell)');
+  // Same clip, softer: the duck is seeing you off, not celebrating.
+  playQuack(0.6);
 }
 
 // --- Voice Activity Detection (volume-threshold only, no STT) ----------

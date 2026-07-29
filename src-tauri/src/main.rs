@@ -3,11 +3,14 @@
 // Responsibilities kept intentionally small:
 //   - Show a tray icon
 //   - Left click on tray icon: toggle the duck window (show centered / hide)
-//   - Right click on tray icon: ask the frontend to retry mic permission
-//     (used when the duck is stuck in the "denied" / teary-eyed state)
-//   - Auto-allow the WebView2 microphone permission (see allow_microphone)
+//   - Right click on tray icon: ask the frontend to retry the mic, or to
+//     reopen its consent card (used when the duck is stuck crying)
+//   - Suppress WebView2's own microphone prompt (see allow_microphone)
+//   - Open the Windows microphone privacy page on request
 //   - Emit duck-shown / duck-hidden so the frontend can hold the mic open
 //     only while the duck is actually on screen
+//   - Keep the app to a single instance, so there is never a second tray
+//     icon or a second duck
 //
 // Everything else (state machine, VAD, feed gesture, animations, sounds)
 // lives in the frontend (src/duck.js) since it needs direct access to
@@ -20,17 +23,22 @@ use tauri::{
     Emitter, Manager, WindowEvent,
 };
 
+// This is *not* where consent is decided - the duck asks for itself, with
+// its own card, before the frontend ever calls getUserMedia (see the
+// consent flow in src/duck.js). This handler exists purely to stop a
+// second, unusable prompt appearing behind the first.
+//
 // WebView2 asks the host application what to do with a permission request.
 // If nothing handles it, WebView2 falls back to its own prompt UI, which is
-// drawn inside the webview viewport - and the duck window is hidden at
-// startup, undecorated and 220x220, so that prompt is effectively
-// invisible and unanswerable. Granting the mic explicitly here keeps the
-// behaviour deterministic across fresh installs.
+// drawn inside the webview viewport - and the duck window is undecorated,
+// transparent and 220x220, so that prompt is effectively invisible and
+// unanswerable. By the time it would fire, the user has already answered
+// the question in a card they could actually read.
 //
 // Note the OS-level toggle still applies: Settings > Privacy & security >
 // Microphone > "Let desktop apps access your microphone" can still deny
-// this, in which case getUserMedia() rejects and the duck shows its
-// teary-eyed "denied" state.
+// this, in which case getUserMedia() rejects with NotAllowedError and the
+// duck offers to open that settings page (see open_mic_settings).
 #[cfg(target_os = "windows")]
 fn allow_microphone(window: &tauri::WebviewWindow) {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -57,6 +65,37 @@ fn allow_microphone(window: &tauri::WebviewWindow) {
             &mut token,
         );
     });
+}
+
+// getUserMedia rejecting with NotAllowedError on Windows almost always
+// means the global "Let desktop apps access your microphone" switch is
+// off - a setting buried deep enough that telling the user its name is
+// not much help. The duck offers a button that goes straight there.
+//
+// Launched through cmd's `start` because ms-settings: is a URI protocol,
+// not an executable. CREATE_NO_WINDOW keeps cmd from flashing a console
+// on screen, which the release build (windows_subsystem = "windows")
+// would otherwise show.
+#[tauri::command]
+fn open_mic_settings() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        std::process::Command::new("cmd")
+            // The empty string is `start`'s title argument. Without it,
+            // start treats the URI as the title and opens nothing.
+            .args(["/C", "start", "", "ms-settings:privacy-microphone"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    Err("microphone settings are only reachable on Windows".into())
 }
 
 fn show_duck(app: &tauri::AppHandle) {
@@ -90,6 +129,14 @@ fn toggle_duck_window(app: &tauri::AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        // Must be registered before anything else: a second launch (double
+        // -clicked shortcut, or the installer's "run now") should summon
+        // the duck that already exists rather than add a second tray icon
+        // and a second window fighting over the microphone.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_duck(app);
+        }))
+        .invoke_handler(tauri::generate_handler![open_mic_settings])
         .setup(|app| {
             let handle = app.handle().clone();
 
@@ -114,7 +161,10 @@ fn main() {
                             MouseButton::Right => {
                                 // Duck may be hidden (e.g. auto-hidden after
                                 // feeding, or never summoned yet) - show it
-                                // so the retry animation/prompt is visible.
+                                // so the retry or the consent card is
+                                // actually visible. The frontend decides
+                                // which of the two this means, based on
+                                // whether the mic was declined or failed.
                                 if let Some(window) = handle.get_webview_window("duck") {
                                     if !window.is_visible().unwrap_or(false) {
                                         show_duck(&handle);

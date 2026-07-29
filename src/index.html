@@ -8,20 +8,44 @@
 <body>
   <!-- data-tauri-drag-region lets the user drag the whole window by
        clicking anywhere on the duck stage, since there are no native
-       window decorations to drag by. -->
+       window decorations to drag by. Buttons below are not drag regions,
+       so they still receive their own clicks. -->
   <div id="stage" data-tauri-drag-region>
     <div id="bubble" class="hidden"></div>
 
     <!--
-      64x64 pixel-art duck. Still a single static frame - the per-state
-      animations are CSS transforms on the wrapper. The `data-state`
-      attribute on #duck is what style.css and duck.js hook into, so
-      swapping in real per-state sprite frames later does not require
+      First-run microphone consent, asked by the duck itself.
+
+      Neither of the prompts you would expect exists here: WebView2 draws
+      its permission prompt inside the webview viewport, which is this
+      undecorated 220x220 transparent window, and Windows shows no
+      per-app prompt for desktop apps at all (only the global
+      Privacy > Microphone toggle). So the app has to ask for itself.
+      See allow_microphone() in src-tauri/src/main.rs.
+    -->
+    <div id="consent" class="hidden">
+      <p class="consent-copy">
+        hi! i listen for your voice so i know when you're talking.<br />
+        nothing is recorded, nothing leaves your computer.
+      </p>
+      <div class="consent-actions">
+        <button id="consent-yes" type="button">let me listen</button>
+        <button id="consent-no" type="button">not now</button>
+      </div>
+    </div>
+
+    <!--
+      The `data-state` attribute on #duck is what style.css and duck.js
+      hook into: duck.js swaps the sprite in .duck-art, style.css drives
+      the motion. Adding a state means adding art and a rule, never
       touching the state machine.
     -->
     <div id="duck" data-state="idle">
       <img class="duck-art" src="duck.png" alt="" draggable="false" />
     </div>
+
+    <!-- Only shown when the mic failed because Windows is blocking it. -->
+    <button id="mic-help" class="hidden" type="button">open mic settings</button>
 
     <!-- Falls from above onto the duck's bill when you feed it a bug. -->
     <img id="bug" src="bug.png" alt="" draggable="false" />

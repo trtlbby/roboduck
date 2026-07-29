@@ -68,27 +68,11 @@ html, body {
   animation: excited-flap 0.25s ease-in-out infinite;
 }
 
-#duck[data-state="denied"] {
-  animation: none;
-  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.25)) grayscale(0.4);
-  opacity: 0.85;
-}
-
-/* Anchor the tear to the duck itself, so it tracks the art rather than
-   drifting with the emoji's old line-box metrics. */
-#duck[data-state="denied"] {
-  position: relative;
-}
-
-/* The duck's right eye sits at (90, 29) in the rendered 128px art, so the
-   tear hangs just below it. Re-derive these if the art is replaced. */
-#duck[data-state="denied"]::after {
-  content: "💧";
-  position: absolute;
-  font-size: 20px;
-  top: 38px;
-  left: 80px;
-  line-height: 1;
+/* The tears are in the art now (duck-crying.png, selected by duck.js), so
+   these two only supply the motion: a slower, smaller bob than idle. */
+#duck[data-state="denied"],
+#duck[data-state="muted"] {
+  animation: sad-bob 4.5s ease-in-out infinite;
 }
 
 /* No transform for "hi": the wave is real sprite frames now (duck.js steps
@@ -101,6 +85,11 @@ html, body {
 @keyframes idle-bob {
   0%, 100% { transform: translateY(0) rotate(0deg); }
   50% { transform: translateY(-6px) rotate(-2deg); }
+}
+
+@keyframes sad-bob {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-2px) rotate(1deg); }
 }
 
 @keyframes active-perk {
@@ -174,5 +163,100 @@ html, body {
 }
 
 #bubble.hidden {
+  display: none;
+}
+
+/* --- Microphone consent card ---------------------------------------
+   The window is only 220x220, so the card and the duck have to share it:
+   #stage.asking shrinks the duck to 80px and pushes it to the bottom
+   while the card takes the top. Shrinking .duck-art rather than
+   transforming #duck keeps it out of the way of the state animations,
+   which own #duck's transform. */
+
+#consent {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 204px;
+  background: white;
+  color: #222;
+  padding: 10px 12px;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  text-align: center;
+  z-index: 2;
+}
+
+#consent.hidden {
+  display: none;
+}
+
+.consent-copy {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.consent-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.consent-actions button,
+#mic-help {
+  font-family: inherit;
+  font-size: 11px;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.consent-actions button {
+  flex: 1;
+}
+
+#consent-yes {
+  background: #f5c518;
+  color: #3a2f00;
+  font-weight: 600;
+}
+
+#consent-no {
+  background: #e8e8e8;
+  color: #555;
+}
+
+#consent-yes:hover { background: #ffd633; }
+#consent-no:hover { background: #dcdcdc; }
+
+#stage.asking .duck-art {
+  width: 80px;
+  height: 80px;
+}
+
+#stage.asking #duck {
+  margin-top: 118px;
+}
+
+/* --- "Open mic settings", shown only when Windows is the blocker ----- */
+
+#mic-help {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #f5c518;
+  color: #3a2f00;
+  font-weight: 600;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  z-index: 2;
+}
+
+#mic-help:hover { background: #ffd633; }
+
+#mic-help.hidden {
   display: none;
 }

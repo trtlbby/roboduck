@@ -1,9 +1,18 @@
 // The frontend is plain HTML/CSS/JS with no bundler, so bare module
 // specifiers like "@tauri-apps/api/window" cannot be resolved by the
 // webview. `withGlobalTauri: true` in tauri.conf.json exposes the same
-// API on window.__TAURI__ instead.
+// API on window.__TAURI__ instead. Relative imports ("./prefs.js") are
+// fine - those the webview resolves on its own.
 const { getCurrentWindow } = window.__TAURI__.window;
 const { listen } = window.__TAURI__.event;
+const { invoke } = window.__TAURI__.core;
+
+import {
+  readMicConsent,
+  writeMicConsent,
+  MIC_CONSENT_GRANTED,
+  MIC_CONSENT_DECLINED,
+} from "./prefs.js";
 
 // ---------------------------------------------------------------------
 // Robo Duck state machine
@@ -13,8 +22,11 @@ const { listen } = window.__TAURI__.event;
 //   hmm     -- 5s of silence after active
 //   idle    -- +5s more silence from hmm (10s total)
 //   excited -- feed gesture (Ctrl+right-click), then back to idle
-//   denied  -- mic permission denied; click duck or right-click tray to retry
-//   hi      -- one-time greeting shown once per app launch
+//   muted   -- you said "not now" to the mic; duck is here but not
+//              listening. Click it to be asked again.
+//   denied  -- the mic is broken or blocked by Windows; click the duck
+//              or right-click the tray to retry
+//   hi      -- greeting, played on every summon
 //
 // No transcription, no recording, no storage: only a live volume level
 // read from the mic to drive VAD. Audio never leaves the process.
@@ -33,27 +45,49 @@ const FAREWELL_BUBBLE_MS = 2000;
 const BUG_DROP_MS = 700;
 
 // --- Sprites -----------------------------------------------------------
-// duck-animate.gif is the reference for the wave: 18 frames at 100ms.
-// The GIF itself is not used - stepping the PNGs lets the wave play once
-// on summon and stop, rather than looping forever with no way to end it.
+// design/duck-animate.gif is the reference for the wave: 18 frames at
+// 100ms. The GIF itself is not used - stepping the PNGs lets the wave
+// play once on summon and stop, rather than looping forever with no way
+// to end it.
 const DUCK_IDLE_SRC = "duck.png";
 const DUCK_LISTENING_SRC = "duck-listening.png";
+const DUCK_CRYING_SRC = "duck-crying.png";
 const WAVE_FRAME_MS = 100;
 const WAVE_FRAME_COUNT = 18;
 const WAVE_DURATION_MS = WAVE_FRAME_MS * WAVE_FRAME_COUNT;
 
 const GREETING_LINE = "hi, any bug encountered?";
 
+// What to say when getUserMedia rejects. Keyed by DOMException.name, so
+// "Windows is blocking me" and "there is no mic plugged in" stop looking
+// like the same problem to the user.
+const MIC_ERROR_LINES = {
+  NotAllowedError: "windows won't let me hear you",
+  NotFoundError: "i can't find a microphone",
+  OverconstrainedError: "i can't find a microphone",
+  default: "something went wrong with my ears",
+};
+
+const stageEl = document.getElementById("stage");
 const duckEl = document.getElementById("duck");
 const duckArtEl = document.querySelector(".duck-art");
 const bubbleEl = document.getElementById("bubble");
 const bugEl = document.getElementById("bug");
+const consentEl = document.getElementById("consent");
+const consentYesEl = document.getElementById("consent-yes");
+const consentNoEl = document.getElementById("consent-no");
+const micHelpEl = document.getElementById("mic-help");
 
 const waveFrames = [];
 for (let i = 1; i <= WAVE_FRAME_COUNT; i++) waveFrames.push(`duck-wave${i}.png`);
 
 // Preload, so the first wave does not stutter while frames are fetched.
-for (const src of [...waveFrames, DUCK_IDLE_SRC, DUCK_LISTENING_SRC]) {
+for (const src of [
+  ...waveFrames,
+  DUCK_IDLE_SRC,
+  DUCK_LISTENING_SRC,
+  DUCK_CRYING_SRC,
+]) {
   const preload = new Image();
   preload.src = src;
 }
@@ -67,6 +101,12 @@ let vadInterval = null;
 let mediaStream = null;
 
 let waveTimer = null;
+let bubbleTimer = null;
+
+// DOMException.name from the last getUserMedia failure. Decides whether
+// the "open mic settings" button is worth offering - it only helps when
+// Windows is the thing saying no.
+let micErrorName = null;
 
 function stopWave() {
   if (waveTimer) clearInterval(waveTimer);
@@ -91,7 +131,14 @@ function playWave() {
 function applySprite() {
   // The wave owns the sprite while it is running.
   if (waveTimer) return;
-  duckArtEl.src = state === "active" ? DUCK_LISTENING_SRC : DUCK_IDLE_SRC;
+
+  if (state === "active") {
+    duckArtEl.src = DUCK_LISTENING_SRC;
+  } else if (state === "denied" || state === "muted") {
+    duckArtEl.src = DUCK_CRYING_SRC;
+  } else {
+    duckArtEl.src = DUCK_IDLE_SRC;
+  }
 }
 
 function setState(next) {
@@ -99,18 +146,34 @@ function setState(next) {
   duckEl.dataset.state = next;
   if (next !== "hi") stopWave();
   applySprite();
+
+  // Offering "open mic settings" for a missing microphone would just send
+  // the user somewhere that cannot help them.
+  micHelpEl.classList.toggle(
+    "hidden",
+    !(next === "denied" && micErrorName === "NotAllowedError")
+  );
 }
 
 function showBubble(text, durationMs) {
+  clearBubbleTimer();
   bubbleEl.textContent = text;
   bubbleEl.classList.remove("hidden");
   if (durationMs) {
-    setTimeout(() => hideBubble(), durationMs);
+    bubbleTimer = setTimeout(() => hideBubble(), durationMs);
   }
 }
 
 function hideBubble() {
+  clearBubbleTimer();
   bubbleEl.classList.add("hidden");
+}
+
+function clearBubbleTimer() {
+  // Without this, a second bubble inherits the first one's countdown and
+  // vanishes early.
+  if (bubbleTimer) clearTimeout(bubbleTimer);
+  bubbleTimer = null;
 }
 
 function clearSilenceTimer() {
@@ -123,7 +186,8 @@ function clearSilenceTimer() {
 // --- VAD-driven transitions -------------------------------------------
 
 function onSoundDetected() {
-  if (state === "denied" || state === "excited" || state === "hi") return;
+  if (state === "denied" || state === "muted") return;
+  if (state === "excited" || state === "hi") return;
 
   clearSilenceTimer();
   if (state !== "active") setState("active");
@@ -180,14 +244,39 @@ async function startListening() {
   if (vadInterval) return true;
 
   try {
-    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      // Automatic gain control normalizes a quiet room *up*, which fights
+      // a fixed volume threshold - the duck ends up "hearing" its own
+      // room tone. The other two filters cost CPU for a signal we only
+      // reduce to a single RMS number anyway.
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
   } catch (err) {
-    // Permission denied or no mic available.
+    micErrorName = err?.name ?? "default";
+    console.warn("[duck] microphone unavailable:", micErrorName, err);
     setState("denied");
+    showBubble(
+      MIC_ERROR_LINES[micErrorName] ?? MIC_ERROR_LINES.default,
+      HINT_BUBBLE_MS
+    );
     return false;
   }
 
-  audioCtx = new AudioContext();
+  micErrorName = null;
+
+  // 16 kHz is plenty for an RMS reading and a third of the samples to
+  // chew through. Not every device accepts a forced rate, so fall back
+  // rather than losing the mic over a performance tweak.
+  try {
+    audioCtx = new AudioContext({ sampleRate: 16000, latencyHint: "playback" });
+  } catch {
+    audioCtx = new AudioContext();
+  }
+
   // The boot sequence runs with no prior user gesture, so the autoplay
   // policy starts the context suspended - the analyser would read pure
   // silence and VAD would never fire.
@@ -221,27 +310,76 @@ async function startListening() {
 function stopListening() {
   if (vadInterval) clearInterval(vadInterval);
   if (mediaStream) mediaStream.getTracks().forEach((t) => t.stop());
-  if (audioCtx) audioCtx.close();
+  if (audioCtx && audioCtx.state !== "closed") {
+    // close() is async and rejects if the context is already closing.
+    audioCtx.close().catch(() => {});
+  }
   vadInterval = null;
   mediaStream = null;
+  analyser = null;
   audioCtx = null;
 
-  // Drop any in-flight silence countdown, otherwise a duck hidden while
-  // "active" would wake up mid-transition next time it is summoned.
+  // Drop every in-flight timer, otherwise a duck hidden mid-sequence wakes
+  // up next time still running the last summon's countdowns.
   clearSilenceTimer();
-  if (state !== "denied") setState("idle");
+  clearFeedTimers();
+  stopWave();
+  hideBubble();
+
+  // "denied" and "muted" describe the mic, not the animation, so releasing
+  // the stream must not quietly promote the duck back to idle.
+  if (state !== "denied" && state !== "muted") setState("idle");
 }
 
 async function retryMicPermission() {
   if (state !== "denied") return;
   const granted = await startListening();
   if (granted) {
-    // Play the greeting here too: a user who denied the mic on first
-    // launch never reached the boot-time greeting, so this is their only
-    // chance to see the feed-gesture hint.
+    // Play the greeting here too: a user whose mic failed on first launch
+    // never reached the boot-time greeting, so this is their only chance
+    // to see the feed-gesture hint.
     await playGreetingThenIdle();
   }
 }
+
+// --- Microphone consent -------------------------------------------------
+// The duck asks for itself. WebView2's prompt renders inside this hidden
+// 220x220 undecorated window and Windows shows no prompt for desktop apps
+// at all, so without this card the mic would simply open unannounced -
+// which is both rude and exactly what gets an app reported as spyware.
+
+function openConsentCard() {
+  hideBubble();
+  // Shrinks the duck and clears room for the card (see style.css).
+  stageEl.classList.add("asking");
+  consentEl.classList.remove("hidden");
+}
+
+function closeConsentCard() {
+  stageEl.classList.remove("asking");
+  consentEl.classList.add("hidden");
+}
+
+consentYesEl.addEventListener("click", async () => {
+  closeConsentCard();
+  writeMicConsent(MIC_CONSENT_GRANTED);
+  const granted = await startListening();
+  if (!granted) return; // startListening() already set the "denied" state
+  await playGreetingThenIdle();
+});
+
+consentNoEl.addEventListener("click", () => {
+  closeConsentCard();
+  writeMicConsent(MIC_CONSENT_DECLINED);
+  setState("muted");
+  showBubble("no worries - tap me if you change your mind", HINT_BUBBLE_MS);
+});
+
+micHelpEl.addEventListener("click", () => {
+  invoke("open_mic_settings").catch((err) => {
+    console.warn("[duck] could not open mic settings:", err);
+  });
+});
 
 // --- Feed gesture: Ctrl + right-click anywhere above the duck ----------
 
@@ -251,6 +389,23 @@ document.addEventListener("contextmenu", (e) => {
     feed();
   }
 });
+
+let feedLandTimer = null;
+let feedResetTimer = null;
+let farewellTimer = null;
+let autoHideTimer = null;
+
+function clearFeedTimers() {
+  for (const timer of [
+    feedLandTimer,
+    feedResetTimer,
+    farewellTimer,
+    autoHideTimer,
+  ]) {
+    if (timer) clearTimeout(timer);
+  }
+  feedLandTimer = feedResetTimer = farewellTimer = autoHideTimer = null;
+}
 
 function dropBug() {
   bugEl.classList.remove("dropping");
@@ -262,27 +417,29 @@ function dropBug() {
 
 function feed() {
   clearSilenceTimer();
+  // Feeding again restarts the whole sequence rather than stacking a
+  // second farewell and a second auto-hide on top of the first.
+  clearFeedTimers();
   dropBug();
 
   // The duck reacts when the bug actually lands, not the instant the
   // gesture fires - celebrating before catching it looks wrong.
-  setTimeout(() => {
+  feedLandTimer = setTimeout(() => {
     setState("excited");
     playExcitedQuack();
     showBubble("good bug, thanks! till next bug", FEED_BUBBLE_MS);
 
-    setTimeout(() => {
+    feedResetTimer = setTimeout(() => {
       if (state === "excited") setState("idle");
     }, FEED_BUBBLE_MS);
   }, BUG_DROP_MS);
 
-  // Auto-hide 10s after the feed event, with a farewell line, unless the
-  // user has re-summoned/interacted in a way that changes state away from
-  // idle before then (kept simple for MVP: always fires unless fed again).
-  setTimeout(async () => {
+  // Auto-hide 10s after the feed event, with a farewell line.
+  farewellTimer = setTimeout(() => {
     playFarewellQuack();
     showBubble("call me back if u need me", FAREWELL_BUBBLE_MS);
-    setTimeout(async () => {
+
+    autoHideTimer = setTimeout(async () => {
       hideBubble();
       // Hiding from the frontend bypasses the backend's hide_duck(), so
       // release the mic here rather than waiting for a "duck-hidden".
@@ -292,16 +449,18 @@ function feed() {
   }, AUTO_HIDE_AFTER_FEED_MS);
 }
 
-// --- Denied-state retry via clicking the duck directly ------------------
+// --- Clicking the duck: retry a broken mic, or reopen the consent card ---
 
 duckEl.addEventListener("click", () => {
   if (state === "denied") retryMicPermission();
+  else if (state === "muted") openConsentCard();
 });
 
-// --- Retry triggered from tray right-click (see src-tauri/src/main.rs) --
+// --- Same, triggered from tray right-click (see src-tauri/src/main.rs) --
 
 listen("retry-mic-permission", () => {
-  retryMicPermission();
+  if (state === "muted") openConsentCard();
+  else retryMicPermission();
 });
 
 // --- Greeting ------------------------------------------------------------
@@ -333,11 +492,27 @@ async function playGreetingThenIdle() {
 
 // --- Summon / dismiss lifecycle -------------------------------------------
 // The mic is opened when the duck is summoned, not at boot. The window
-// starts hidden, so asking for permission at startup would put any prompt
-// behind an invisible window - and an app holding the mic open from login
-// while showing nothing is the kind of thing people uninstall.
+// starts hidden, so asking at startup would put the consent card behind an
+// invisible window - and an app holding the mic open from login while
+// showing nothing is the kind of thing people uninstall.
 
 async function onSummoned() {
+  const consent = readMicConsent();
+
+  if (consent === MIC_CONSENT_DECLINED) {
+    // Asked and answered. Re-prompting on every summon would be nagging;
+    // clicking the duck or right-clicking the tray reopens the card.
+    setState("muted");
+    return;
+  }
+
+  if (consent !== MIC_CONSENT_GRANTED) {
+    // Nothing touches getUserMedia before there is an answer - that is
+    // the entire point of the card.
+    openConsentCard();
+    return;
+  }
+
   const granted = await startListening();
   if (!granted) return; // startListening() already set the "denied" state
 
@@ -345,4 +520,9 @@ async function onSummoned() {
 }
 
 listen("duck-shown", onSummoned);
-listen("duck-hidden", () => stopListening());
+listen("duck-hidden", () => {
+  // A card left open would still be sitting there on the next summon,
+  // half a conversation out of date.
+  closeConsentCard();
+  stopListening();
+});

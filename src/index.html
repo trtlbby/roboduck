@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Robo Duck</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- data-tauri-drag-region lets the user drag the whole window by
+       clicking anywhere on the duck stage, since there are no native
+       window decorations to drag by. -->
+  <div id="stage" data-tauri-drag-region>
+    <div id="bubble" class="hidden"></div>
+
+    <!--
+      Placeholder duck. No visual assets exist yet (flagged as an open
+      question in the PRD) - swap this div for real sprite/animation
+      frames later. The `data-state` attribute on #duck is what
+      style.css and duck.js hook into, so the state machine logic below
+      does not need to change when real art is dropped in.
+    -->
+    <div id="duck" data-state="idle">
+      <div class="duck-placeholder">🦆</div>
+    </div>
+  </div>
+
+  <script type="module" src="duck.js"></script>
+</body>
+</html>

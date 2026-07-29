@@ -1,0 +1,222 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
+
+// ---------------------------------------------------------------------
+// Robo Duck state machine
+//
+//   idle    -- random ambient loop, no mic involvement
+//   active  -- VAD detected sound
+//   hmm     -- 5s of silence after active
+//   idle    -- +5s more silence from hmm (10s total)
+//   excited -- feed gesture (Ctrl+right-click), then back to idle
+//   denied  -- mic permission denied; click duck or right-click tray to retry
+//   hi      -- one-time greeting shown once per app launch
+//
+// No transcription, no recording, no storage: only a live volume level
+// read from the mic to drive VAD. Audio never leaves the process.
+// ---------------------------------------------------------------------
+
+const SILENCE_TO_HMM_MS = 5000;
+const HMM_TO_IDLE_MS = 5000;
+const AUTO_HIDE_AFTER_FEED_MS = 10000;
+const VAD_VOLUME_THRESHOLD = 0.05; // tune during Phase 2 (flagged as P1 in PRD)
+const VAD_POLL_MS = 100;
+
+const HINT_BUBBLE_MS = 4000;
+const FEED_BUBBLE_MS = 2500;
+const FAREWELL_BUBBLE_MS = 2000;
+
+const duckEl = document.getElementById("duck");
+const bubbleEl = document.getElementById("bubble");
+const appWindow = getCurrentWindow();
+
+let state = "idle";
+let silenceTimer = null;
+let audioCtx = null;
+let analyser = null;
+let vadInterval = null;
+let mediaStream = null;
+
+function setState(next) {
+  state = next;
+  duckEl.dataset.state = next;
+}
+
+function showBubble(text, durationMs) {
+  bubbleEl.textContent = text;
+  bubbleEl.classList.remove("hidden");
+  if (durationMs) {
+    setTimeout(() => hideBubble(), durationMs);
+  }
+}
+
+function hideBubble() {
+  bubbleEl.classList.add("hidden");
+}
+
+function clearSilenceTimer() {
+  if (silenceTimer) {
+    clearTimeout(silenceTimer);
+    silenceTimer = null;
+  }
+}
+
+// --- VAD-driven transitions -------------------------------------------
+
+function onSoundDetected() {
+  if (state === "denied" || state === "excited" || state === "hi") return;
+
+  clearSilenceTimer();
+  if (state !== "active") setState("active");
+
+  // (Re)start the countdown to "hmm". Any new sound resets it.
+  silenceTimer = setTimeout(onSilenceAfterActive, SILENCE_TO_HMM_MS);
+}
+
+function onSilenceAfterActive() {
+  if (state !== "active") return;
+  setState("hmm");
+  playSoftHmm();
+
+  // If silence continues for another SILENCE_TO_HMM_MS (10s total),
+  // drop back to idle.
+  silenceTimer = setTimeout(() => {
+    if (state === "hmm") setState("idle");
+  }, HMM_TO_IDLE_MS);
+}
+
+function playSoftHmm() {
+  // Placeholder: swap for a real soft "hmm" audio clip (Phase 2 - user
+  // is producing sound assets directly per the PRD).
+  console.log('[duck] "hmm~"');
+}
+
+function playExcitedQuack() {
+  console.log('[duck] "quack!" (excited)');
+}
+
+function playFarewellQuack() {
+  console.log('[duck] "quack" (farewell)');
+}
+
+// --- Voice Activity Detection (volume-threshold only, no STT) ----------
+
+async function startListening() {
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    // Permission denied or no mic available.
+    setState("denied");
+    return false;
+  }
+
+  audioCtx = new AudioContext();
+  const source = audioCtx.createMediaStreamSource(mediaStream);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 512;
+  source.connect(analyser);
+
+  const buffer = new Uint8Array(analyser.frequencyBinCount);
+
+  vadInterval = setInterval(() => {
+    analyser.getByteTimeDomainData(buffer);
+    // Root-mean-square of the waveform, normalized to ~0-1.
+    let sumSquares = 0;
+    for (let i = 0; i < buffer.length; i++) {
+      const normalized = (buffer[i] - 128) / 128;
+      sumSquares += normalized * normalized;
+    }
+    const rms = Math.sqrt(sumSquares / buffer.length);
+
+    if (rms > VAD_VOLUME_THRESHOLD) {
+      onSoundDetected();
+    }
+  }, VAD_POLL_MS);
+
+  return true;
+}
+
+function stopListening() {
+  if (vadInterval) clearInterval(vadInterval);
+  if (mediaStream) mediaStream.getTracks().forEach((t) => t.stop());
+  if (audioCtx) audioCtx.close();
+  vadInterval = null;
+  mediaStream = null;
+  audioCtx = null;
+}
+
+async function retryMicPermission() {
+  if (state !== "denied") return;
+  const granted = await startListening();
+  if (granted) {
+    setState("idle");
+  }
+}
+
+// --- Feed gesture: Ctrl + right-click anywhere above the duck ----------
+
+document.addEventListener("contextmenu", (e) => {
+  if (e.ctrlKey) {
+    e.preventDefault();
+    feed();
+  }
+});
+
+function feed() {
+  clearSilenceTimer();
+  setState("excited");
+  playExcitedQuack();
+  showBubble("good bug, thanks! till next bug", FEED_BUBBLE_MS);
+
+  setTimeout(() => {
+    if (state === "excited") setState("idle");
+  }, FEED_BUBBLE_MS);
+
+  // Auto-hide 10s after the feed event, with a farewell line, unless the
+  // user has re-summoned/interacted in a way that changes state away from
+  // idle before then (kept simple for MVP: always fires unless fed again).
+  setTimeout(async () => {
+    playFarewellQuack();
+    showBubble("call me back if u need me", FAREWELL_BUBBLE_MS);
+    setTimeout(async () => {
+      hideBubble();
+      await appWindow.hide();
+    }, FAREWELL_BUBBLE_MS);
+  }, AUTO_HIDE_AFTER_FEED_MS);
+}
+
+// --- Denied-state retry via clicking the duck directly ------------------
+
+duckEl.addEventListener("click", () => {
+  if (state === "denied") retryMicPermission();
+});
+
+// --- Retry triggered from tray right-click (see src-tauri/src/main.rs) --
+
+listen("retry-mic-permission", () => {
+  retryMicPermission();
+});
+
+// --- First-launch-style greeting ----------------------------------------
+// Per the PRD, there is no persisted "seen onboarding" flag - this plays
+// every time the app is opened, which naturally satisfies "every fresh
+// install sees it" without needing storage.
+
+async function playGreetingThenIdle() {
+  setState("hi");
+  await new Promise((r) => setTimeout(r, 900));
+  showBubble("ctrl + right-click to feed me a bug", HINT_BUBBLE_MS);
+  await new Promise((r) => setTimeout(r, HINT_BUBBLE_MS));
+  setState("idle");
+}
+
+// --- Boot sequence --------------------------------------------------------
+
+(async function init() {
+  const granted = await startListening();
+  if (granted) {
+    await playGreetingThenIdle();
+  }
+  // If denied, startListening() already set state to "denied" and the
+  // teary-eyed idle visual takes over until the user retries.
+})();

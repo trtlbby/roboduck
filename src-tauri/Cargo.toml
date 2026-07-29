@@ -12,6 +12,13 @@ tauri = { version = "2.0.0", features = ["tray-icon"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
+# Used to auto-allow the WebView2 microphone permission. wry only handles
+# the clipboard permission, and WebView2's own prompt renders inside the
+# webview - which is a hidden, frameless 220x220 window here, so the user
+# would never see it. Version tracks wry's own webview2-com dependency.
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.38"
+
 [[bin]]
 name = "robo-duck"
 path = "src/main.rs"

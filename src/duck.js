@@ -106,6 +106,9 @@ function playFarewellQuack() {
 // --- Voice Activity Detection (volume-threshold only, no STT) ----------
 
 async function startListening() {
+  // Summoning an already-listening duck must not stack a second VAD loop.
+  if (vadInterval) return true;
+
   try {
     mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (err) {
@@ -152,6 +155,11 @@ function stopListening() {
   vadInterval = null;
   mediaStream = null;
   audioCtx = null;
+
+  // Drop any in-flight silence countdown, otherwise a duck hidden while
+  // "active" would wake up mid-transition next time it is summoned.
+  clearSilenceTimer();
+  if (state !== "denied") setState("idle");
 }
 
 async function retryMicPermission() {
@@ -192,6 +200,9 @@ function feed() {
     showBubble("call me back if u need me", FAREWELL_BUBBLE_MS);
     setTimeout(async () => {
       hideBubble();
+      // Hiding from the frontend bypasses the backend's hide_duck(), so
+      // release the mic here rather than waiting for a "duck-hidden".
+      stopListening();
       await appWindow.hide();
     }, FAREWELL_BUBBLE_MS);
   }, AUTO_HIDE_AFTER_FEED_MS);
@@ -222,13 +233,24 @@ async function playGreetingThenIdle() {
   setState("idle");
 }
 
-// --- Boot sequence --------------------------------------------------------
+// --- Summon / dismiss lifecycle -------------------------------------------
+// The mic is opened when the duck is summoned, not at boot. The window
+// starts hidden, so asking for permission at startup would put any prompt
+// behind an invisible window - and an app holding the mic open from login
+// while showing nothing is the kind of thing people uninstall.
 
-(async function init() {
+let greeted = false;
+
+async function onSummoned() {
   const granted = await startListening();
-  if (granted) {
+  if (!granted) return; // startListening() already set the "denied" state
+
+  // Greeting plays on the first summon of each app run, not every summon.
+  if (!greeted) {
+    greeted = true;
     await playGreetingThenIdle();
   }
-  // If denied, startListening() already set state to "denied" and the
-  // teary-eyed idle visual takes over until the user retries.
-})();
+}
+
+listen("duck-shown", onSummoned);
+listen("duck-hidden", () => stopListening());

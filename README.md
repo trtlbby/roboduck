@@ -31,9 +31,6 @@ real hardware is the WebView2 microphone permission prompt — see below.
 - Draggable position memory across sessions (P1)
 
 ## Known gaps to close before shipping
-- `stopListening()` in `src/duck.js` is never called, so the mic stays
-  open after the duck auto-hides and Windows keeps showing the
-  mic-in-use indicator while the duck is gone
 - Feeding twice queues two independent auto-hide sequences
 - The bundle identifier `com.roboduck.app` ends in `.app`, which Tauri
   warns against (collides with the macOS bundle extension)
@@ -109,9 +106,23 @@ native permission prompt automatically, with no extra code. If the user
 denies it, `duck.js` catches the rejection and switches to the `denied`
 state.
 
-**This is the one path not yet confirmed on real hardware.** The denied
-and retry branches were verified against a stubbed `getUserMedia`, but
-whether WebView2 actually surfaces a prompt (rather than silently
-denying) still needs a `npm run dev` run on a real machine. If no prompt
-appears, the fix is a `PermissionRequested` handler on the WebView2
-controller.
+**WebView2's own prompt is not usable here**, so `src-tauri/src/main.rs`
+grants the microphone explicitly via a `PermissionRequested` handler.
+Two reasons:
+
+1. The prompt renders *inside* the webview viewport, and the duck window
+   is hidden at startup, undecorated and 220x220 — the user would never
+   see it, let alone be able to click Allow.
+2. WebView2 stores permission per origin. Dev runs from
+   `http://127.0.0.1:1430` and the installed app from
+   `http://tauri.localhost`, so a grant given during development does
+   **not** carry over to the shipped app. Testing the mic in `npm run
+   dev` tells you nothing about first-run behaviour.
+
+The OS-level toggle still applies: Settings → Privacy & security →
+Microphone → "Let desktop apps access your microphone". If that is off,
+`getUserMedia()` rejects and the duck shows its teary-eyed `denied`
+state, which is the intended fallback.
+
+The mic is acquired on summon and released on dismiss, so the Windows
+mic-in-use indicator only shows while the duck is actually on screen.

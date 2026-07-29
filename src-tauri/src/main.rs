@@ -5,6 +5,9 @@
 //   - Left click on tray icon: toggle the duck window (show centered / hide)
 //   - Right click on tray icon: ask the frontend to retry mic permission
 //     (used when the duck is stuck in the "denied" / teary-eyed state)
+//   - Auto-allow the WebView2 microphone permission (see allow_microphone)
+//   - Emit duck-shown / duck-hidden so the frontend can hold the mic open
+//     only while the duck is actually on screen
 //
 // Everything else (state machine, VAD, feed gesture, animations, sounds)
 // lives in the frontend (src/duck.js) since it needs direct access to
@@ -17,15 +20,70 @@ use tauri::{
     Emitter, Manager, WindowEvent,
 };
 
+// WebView2 asks the host application what to do with a permission request.
+// If nothing handles it, WebView2 falls back to its own prompt UI, which is
+// drawn inside the webview viewport - and the duck window is hidden at
+// startup, undecorated and 220x220, so that prompt is effectively
+// invisible and unanswerable. Granting the mic explicitly here keeps the
+// behaviour deterministic across fresh installs.
+//
+// Note the OS-level toggle still applies: Settings > Privacy & security >
+// Microphone > "Let desktop apps access your microphone" can still deny
+// this, in which case getUserMedia() rejects and the duck shows its
+// teary-eyed "denied" state.
+#[cfg(target_os = "windows")]
+fn allow_microphone(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use webview2_com::PermissionRequestedEventHandler;
+
+    let _ = window.with_webview(|webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+
+        let mut token = 0i64;
+        let _ = core.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                    args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                }
+
+                Ok(())
+            })),
+            &mut token,
+        );
+    });
+}
+
+fn show_duck(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("duck") {
+        let _ = window.center();
+        let _ = window.show();
+        let _ = window.set_focus();
+        // The frontend opens the mic on this signal rather than at boot.
+        let _ = app.emit("duck-shown", ());
+    }
+}
+
+fn hide_duck(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("duck") {
+        let _ = window.hide();
+        // ...and releases it on this one, so the OS mic indicator does not
+        // stay lit while the duck is off screen.
+        let _ = app.emit("duck-hidden", ());
+    }
+}
+
 fn toggle_duck_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("duck") {
-        let is_visible = window.is_visible().unwrap_or(false);
-        if is_visible {
-            let _ = window.hide();
+        if window.is_visible().unwrap_or(false) {
+            hide_duck(app);
         } else {
-            let _ = window.center();
-            let _ = window.show();
-            let _ = window.set_focus();
+            show_duck(app);
         }
     }
 }
@@ -34,6 +92,11 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
+
+            #[cfg(target_os = "windows")]
+            if let Some(window) = app.get_webview_window("duck") {
+                allow_microphone(&window);
+            }
 
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().cloned().unwrap())
@@ -54,9 +117,7 @@ fn main() {
                                 // so the retry animation/prompt is visible.
                                 if let Some(window) = handle.get_webview_window("duck") {
                                     if !window.is_visible().unwrap_or(false) {
-                                        let _ = window.center();
-                                        let _ = window.show();
-                                        let _ = window.set_focus();
+                                        show_duck(&handle);
                                     }
                                 }
                                 let _ = handle.emit("retry-mic-permission", ());
@@ -78,7 +139,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                hide_duck(window.app_handle());
             }
         })
         .run(tauri::generate_context!())

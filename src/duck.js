@@ -32,9 +32,31 @@ const FAREWELL_BUBBLE_MS = 2000;
 // Must match the bug-drop animation duration in style.css.
 const BUG_DROP_MS = 700;
 
+// --- Sprites -----------------------------------------------------------
+// duck-animate.gif is the reference for the wave: 18 frames at 100ms.
+// The GIF itself is not used - stepping the PNGs lets the wave play once
+// on summon and stop, rather than looping forever with no way to end it.
+const DUCK_IDLE_SRC = "duck.png";
+const DUCK_LISTENING_SRC = "duck-listening.png";
+const WAVE_FRAME_MS = 100;
+const WAVE_FRAME_COUNT = 18;
+const WAVE_DURATION_MS = WAVE_FRAME_MS * WAVE_FRAME_COUNT;
+
+const GREETING_LINE = "hi, any bug encountered?";
+
 const duckEl = document.getElementById("duck");
+const duckArtEl = document.querySelector(".duck-art");
 const bubbleEl = document.getElementById("bubble");
 const bugEl = document.getElementById("bug");
+
+const waveFrames = [];
+for (let i = 1; i <= WAVE_FRAME_COUNT; i++) waveFrames.push(`duck-wave${i}.png`);
+
+// Preload, so the first wave does not stutter while frames are fetched.
+for (const src of [...waveFrames, DUCK_IDLE_SRC, DUCK_LISTENING_SRC]) {
+  const preload = new Image();
+  preload.src = src;
+}
 const appWindow = getCurrentWindow();
 
 let state = "idle";
@@ -44,9 +66,39 @@ let analyser = null;
 let vadInterval = null;
 let mediaStream = null;
 
+let waveTimer = null;
+
+function stopWave() {
+  if (waveTimer) clearInterval(waveTimer);
+  waveTimer = null;
+}
+
+function playWave() {
+  stopWave();
+  let frame = 0;
+  duckArtEl.src = waveFrames[0];
+  waveTimer = setInterval(() => {
+    frame += 1;
+    if (frame >= WAVE_FRAME_COUNT) {
+      stopWave();
+      applySprite();
+      return;
+    }
+    duckArtEl.src = waveFrames[frame];
+  }, WAVE_FRAME_MS);
+}
+
+function applySprite() {
+  // The wave owns the sprite while it is running.
+  if (waveTimer) return;
+  duckArtEl.src = state === "active" ? DUCK_LISTENING_SRC : DUCK_IDLE_SRC;
+}
+
 function setState(next) {
   state = next;
   duckEl.dataset.state = next;
+  if (next !== "hi") stopWave();
+  applySprite();
 }
 
 function showBubble(text, durationMs) {
@@ -252,17 +304,31 @@ listen("retry-mic-permission", () => {
   retryMicPermission();
 });
 
-// --- First-launch-style greeting ----------------------------------------
-// Per the PRD, there is no persisted "seen onboarding" flag - this plays
-// every time the app is opened, which naturally satisfies "every fresh
-// install sees it" without needing storage.
+// --- Greeting ------------------------------------------------------------
+// Plays on every summon: the duck waves, quacks, then asks what you are
+// stuck on. The feed hint is separate and only shown once per run.
+
+let hintShown = false;
 
 async function playGreetingThenIdle() {
   setState("hi");
-  await new Promise((r) => setTimeout(r, 900));
-  showBubble("ctrl + right-click to feed me a bug", HINT_BUBBLE_MS);
-  await new Promise((r) => setTimeout(r, HINT_BUBBLE_MS));
+  playWave();
+  playQuack(0.85);
+
+  await new Promise((r) => setTimeout(r, WAVE_DURATION_MS));
+
+  // Drop back to idle before the dialogue rather than after it, so the VAD
+  // can pick up speech while the bubble is still on screen - the duck is
+  // here to listen, and talking over the user would defeat the point.
   setState("idle");
+  showBubble(GREETING_LINE, HINT_BUBBLE_MS);
+
+  if (!hintShown) {
+    hintShown = true;
+    setTimeout(() => {
+      showBubble("ctrl + right-click to feed me a bug", HINT_BUBBLE_MS);
+    }, HINT_BUBBLE_MS);
+  }
 }
 
 // --- Summon / dismiss lifecycle -------------------------------------------
@@ -271,17 +337,11 @@ async function playGreetingThenIdle() {
 // behind an invisible window - and an app holding the mic open from login
 // while showing nothing is the kind of thing people uninstall.
 
-let greeted = false;
-
 async function onSummoned() {
   const granted = await startListening();
   if (!granted) return; // startListening() already set the "denied" state
 
-  // Greeting plays on the first summon of each app run, not every summon.
-  if (!greeted) {
-    greeted = true;
-    await playGreetingThenIdle();
-  }
+  await playGreetingThenIdle();
 }
 
 listen("duck-shown", onSummoned);

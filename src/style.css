@@ -91,8 +91,11 @@ html, body {
   line-height: 1;
 }
 
+/* No transform for "hi": the wave is real sprite frames now (duck.js steps
+   duck-wave1..18), so rotating the wrapper on top of it would fight the
+   animation rather than add to it. */
 #duck[data-state="hi"] {
-  animation: hi-wave 0.9s ease-in-out;
+  animation: none;
 }
 
 @keyframes idle-bob {
@@ -115,14 +118,6 @@ html, body {
 @keyframes excited-flap {
   0%, 100% { transform: rotate(-6deg) scale(1.02); }
   50% { transform: rotate(6deg) scale(1.08); }
-}
-
-@keyframes hi-wave {
-  0% { transform: rotate(0deg); }
-  25% { transform: rotate(-15deg); }
-  50% { transform: rotate(10deg); }
-  75% { transform: rotate(-8deg); }
-  100% { transform: rotate(0deg); }
 }
 
 /* --- Feed: the bug drops onto the duck's bill -----------------------

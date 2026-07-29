@@ -1,0 +1,68 @@
+name: Release
+
+# Tagging v* is what publishes a release. Nothing is uploaded from a dev
+# machine, which is also what a free code-signing service (SignPath
+# Foundation) needs in order to vouch for where a binary came from.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build installer
+        run: npm run build
+
+      - name: Collect artifacts and checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $installers = Get-ChildItem `
+            -Path src-tauri/target/release/bundle/nsis `
+            -Filter *-setup.exe
+          if (-not $installers) { throw "no NSIS installer was produced" }
+          $installers | Copy-Item -Destination dist
+
+          # Published alongside the installer so anyone can confirm the
+          # file they downloaded is the file this workflow built.
+          Get-ChildItem dist -Filter *.exe |
+            Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Out-File -FilePath dist/SHA256SUMS.txt -Encoding utf8
+          Get-Content dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robo-duck-windows
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          draft: true
+          generate_release_notes: true

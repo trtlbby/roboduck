@@ -125,6 +125,40 @@ html, body {
   100% { transform: rotate(0deg); }
 }
 
+/* --- Feed: the bug drops onto the duck's bill -----------------------
+   The bill sits at (78, 41) inside the 128px duck art, and the duck's
+   own box is centred in the stage with a 24px top margin. That puts the
+   bill at stage-centre + 14px across and stage-centre - 11px down; the
+   offsets below place the 32px bug centred on exactly that point.
+   Re-derive these two numbers if the duck art or its size changes. */
+
+#bug {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  image-rendering: pixelated;
+  left: calc(50% - 2px);
+  top: calc(50% - 27px);
+  opacity: 0;
+  pointer-events: none;
+}
+
+#bug.dropping {
+  animation: bug-drop 700ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
+}
+
+@keyframes bug-drop {
+  /* Starts above the window, accelerates down like it is falling, then
+     blinks out at the bill - the duck has swallowed it. */
+  /* -120px puts the bug just past the top edge, so almost the whole fall
+     happens on screen. Starting further up wastes most of the animation
+     out of view in a window this short. */
+  0% { transform: translateY(-120px) rotate(-25deg); opacity: 0; }
+  8% { opacity: 1; }
+  88% { transform: translateY(0) rotate(0deg); opacity: 1; }
+  100% { transform: translateY(0) rotate(0deg); opacity: 0; }
+}
+
 #bubble {
   position: absolute;
   top: 8px;

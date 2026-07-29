@@ -29,9 +29,12 @@ const VAD_POLL_MS = 100;
 const HINT_BUBBLE_MS = 4000;
 const FEED_BUBBLE_MS = 2500;
 const FAREWELL_BUBBLE_MS = 2000;
+// Must match the bug-drop animation duration in style.css.
+const BUG_DROP_MS = 700;
 
 const duckEl = document.getElementById("duck");
 const bubbleEl = document.getElementById("bubble");
+const bugEl = document.getElementById("bug");
 const appWindow = getCurrentWindow();
 
 let state = "idle";
@@ -197,15 +200,29 @@ document.addEventListener("contextmenu", (e) => {
   }
 });
 
+function dropBug() {
+  bugEl.classList.remove("dropping");
+  // Force a reflow so the animation restarts when the duck is fed again
+  // before the previous drop has finished.
+  void bugEl.offsetWidth;
+  bugEl.classList.add("dropping");
+}
+
 function feed() {
   clearSilenceTimer();
-  setState("excited");
-  playExcitedQuack();
-  showBubble("good bug, thanks! till next bug", FEED_BUBBLE_MS);
+  dropBug();
 
+  // The duck reacts when the bug actually lands, not the instant the
+  // gesture fires - celebrating before catching it looks wrong.
   setTimeout(() => {
-    if (state === "excited") setState("idle");
-  }, FEED_BUBBLE_MS);
+    setState("excited");
+    playExcitedQuack();
+    showBubble("good bug, thanks! till next bug", FEED_BUBBLE_MS);
+
+    setTimeout(() => {
+      if (state === "excited") setState("idle");
+    }, FEED_BUBBLE_MS);
+  }, BUG_DROP_MS);
 
   // Auto-hide 10s after the feed event, with a farewell line, unless the
   // user has re-summoned/interacted in a way that changes state away from

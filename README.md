@@ -3,9 +3,11 @@
 A silent listening companion for rubber duck debugging. Built with Tauri
 (Rust backend + a plain HTML/CSS/JS frontend, no framework).
 
-This is a working scaffold of the full state machine from the PRD. It has
-**not been compiled/tested** in this environment (no Rust toolchain
-available here) — you'll build and run it locally on Windows.
+This is a working scaffold of the full state machine from the PRD. It
+compiles and produces Windows installers, and the state machine has been
+exercised end to end (boot, VAD active/hmm/idle timings, feed gesture,
+farewell auto-hide, denied/retry paths). The one path still unverified on
+real hardware is the WebView2 microphone permission prompt — see below.
 
 ## What's implemented (MVP / P0 from the PRD)
 - Tray icon, click to summon (centered) / click to hide
@@ -27,6 +29,17 @@ available here) — you'll build and run it locally on Windows.
 - VAD sensitivity tuning (`VAD_VOLUME_THRESHOLD` in `src/duck.js` is a
   starting guess — needs tuning against a real mic)
 - Draggable position memory across sessions (P1)
+
+## Known gaps to close before shipping
+- `stopListening()` in `src/duck.js` is never called, so the mic stays
+  open after the duck auto-hides and Windows keeps showing the
+  mic-in-use indicator while the duck is gone
+- Feeding twice queues two independent auto-hide sequences
+- The bundle identifier `com.roboduck.app` ends in `.app`, which Tauri
+  warns against (collides with the macOS bundle extension)
+- Installers are unsigned, so SmartScreen will warn on every install
+- `Cargo.lock` and `package-lock.json` are gitignored; for a shipped app
+  both are normally committed so builds are reproducible
 
 ## Prerequisites (Windows)
 1. [Rust](https://www.rust-lang.org/tools/install) (stable toolchain)
@@ -68,14 +81,37 @@ robo-duck/
     ├── Cargo.toml
     ├── tauri.conf.json      # window + bundle config
     ├── build.rs
+    ├── capabilities/        # Tauri v2 ACL - permissions the webview gets
     ├── icons/               # placeholder icon (yellow circle) - replace
     └── src/main.rs          # tray icon + window show/hide/center logic
 ```
 
+## Why the frontend uses `window.__TAURI__`
+
+There is no bundler — `frontendDist` points straight at `src/`, so the
+webview loads `duck.js` as-is. Bare module specifiers like
+`@tauri-apps/api/window` cannot be resolved in that setup and cause the
+whole module to fail to load, silently. `withGlobalTauri: true` in
+`tauri.conf.json` exposes the same API on `window.__TAURI__` instead.
+
+If you ever add a bundler (Vite et al.), switch back to real imports and
+drop `withGlobalTauri`.
+
+Anything the frontend calls across the IPC boundary also needs a matching
+permission in `src-tauri/capabilities/default.json`, or Tauri v2 denies it
+at runtime.
+
 ## Notes on mic permission (Windows)
 
 Windows handles mic permission at the OS level for apps using WebView2.
-The first `getUserMedia()` call in `duck.js` triggers the native
-permission prompt automatically — no extra code needed. If the user
+The first `getUserMedia()` call in `duck.js` is expected to trigger the
+native permission prompt automatically, with no extra code. If the user
 denies it, `duck.js` catches the rejection and switches to the `denied`
 state.
+
+**This is the one path not yet confirmed on real hardware.** The denied
+and retry branches were verified against a stubbed `getUserMedia`, but
+whether WebView2 actually surfaces a prompt (rather than silently
+denying) still needs a `npm run dev` run on a real machine. If no prompt
+appears, the fix is a `PermissionRequested` handler on the WebView2
+controller.
